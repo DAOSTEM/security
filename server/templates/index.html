@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Face Login</title>
+<style>
+  /* Colors: light theme first, dark theme below */
+  :root {
+    --bg: #f4f6f8; --panel: #ffffff; --fg: #1b2230; --muted: #5c6577;
+    --line: #d8dde6; --accent: #1f5fbf; --ok: #1d8348; --bad: #c0392b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #13161c; --panel: #1b1f27; --fg: #e5e8ee; --muted: #9aa2b2;
+      --line: #303644; --accent: #7aa7ff; --ok: #4cc47f; --bad: #ff7b6e; color-scheme: dark; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .wrap { max-width: 1000px; margin: 0 auto; padding: 20px 16px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 16px; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; }
+  @media (max-width: 760px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: grid; gap: 10px; align-content: start; }
+  .cam { width: 100%; border-radius: 8px; background: #000; display: block; }
+  h2 { font-size: 16px; margin: 0; }
+  .step { font: 600 11px system-ui, sans-serif; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  input, select, button { font: inherit; padding: 8px 12px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); color: var(--fg); }
+  input, select { flex: 1 1 150px; min-width: 0; }
+  button { cursor: pointer; background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .msg { min-height: 1.5em; font-size: 14px; }
+  .msg.ok { color: var(--ok); }
+  .msg.bad { color: var(--bad); }
+  .note { color: var(--muted); font-size: 13px; }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+  .done { border: 2px solid var(--ok); border-radius: 8px; padding: 14px; text-align: center; font-weight: 600; color: var(--ok); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Face Login</h1>
+  <p class="sub">Factor 1: your face. Factor 2: a security code on your phone.</p>
+
+  <div class="grid">
+    <!-- Live camera from the Raspberry Pi (the /video route in app.py) -->
+    <section class="panel">
+      <img class="cam" src="/video" alt="Live camera">
+      <p class="note">The green box means a face was found. Only the biggest face is used.</p>
+    </section>
+
+    <section class="panel">
+      <!-- ENROLL -->
+      <div class="step">Step 1 &middot; Enroll</div>
+      <div class="row">
+        <input id="enrollName" placeholder="Name">
+        <input id="enrollPhone" placeholder="Phone, e.g. +19515551234">
+      </div>
+      <button id="btnEnroll">Enroll my face</button>
+      <div class="msg" id="enrollMsg"></div>
+
+      <hr>
+
+      <!-- LOGIN -->
+      <div class="step">Step 2 &middot; Log in</div>
+      <div class="row">
+        <select id="loginName"></select>
+        <button id="btnFace">Verify face</button>
+      </div>
+      <div class="msg" id="faceMsg"></div>
+
+      <div id="codeBox" hidden>
+        <div class="row">
+          <input id="code" placeholder="6-digit code" inputmode="numeric" maxlength="6">
+          <button id="btnCode">Submit code</button>
+        </div>
+      </div>
+      <div class="msg" id="codeMsg"></div>
+      <div class="done" id="done" hidden>Welcome! You are logged in.</div>
+
+      <p class="note">Code is sent by: <b>{{ send_mode }}</b>
+        {% if send_mode == "console" %}(look in the terminal running app.py){% endif %}</p>
+    </section>
+  </div>
+</div>
+
+<script>
+// Shortcut for document.getElementById
+const $ = id => document.getElementById(id);
+
+// Send JSON to the Python server and get JSON back
+async function post(url, data) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data)
+  });
+  return res.json();
+}
+
+// Show a message in green (ok) or red (not ok)
+function show(id, result) {
+  $(id).textContent = result.message;
+  $(id).className = "msg " + (result.ok ? "ok" : "bad");
+}
+
+// Fill the login dropdown with enrolled names
+async function loadPeople() {
+  const names = await (await fetch("/people")).json();
+  $("loginName").innerHTML = names.map(n => `<option>${n.replace(/</g, "&lt;")}</option>`).join("");
+  $("btnFace").disabled = names.length === 0;
+}
+
+// STEP 1: enroll
+$("btnEnroll").onclick = async () => {
+  $("btnEnroll").disabled = true;
+  const r = await post("/enroll", { name: $("enrollName").value, phone: $("enrollPhone").value });
+  show("enrollMsg", r);
+  $("btnEnroll").disabled = false;
+  loadPeople();
+};
+
+// STEP 2a: check the face. If it matches, the server sends a code.
+$("btnFace").onclick = async () => {
+  $("done").hidden = true;
+  $("codeMsg").textContent = "";
+  $("btnFace").disabled = true;
+  const r = await post("/login/face", { name: $("loginName").value });
+  show("faceMsg", r);
+  $("btnFace").disabled = false;
+  // Ask for the code only when the face passed AND the server says the risk is high.
+  // (The website sends no location, so the server always asks for a code here.)
+  $("codeBox").hidden = !(r.ok && r.need_code);
+  if (r.ok && r.need_code) $("code").focus();
+  if (r.ok && !r.need_code) $("done").hidden = false;
+};
+
+// STEP 2b: check the code
+$("btnCode").onclick = async () => {
+  const r = await post("/login/code", { name: $("loginName").value, code: $("code").value });
+  show("codeMsg", r);
+  if (r.ok) {
+    $("codeBox").hidden = true;
+    $("done").hidden = false;
+    $("code").value = "";
+  }
+};
+
+loadPeople();
+</script>
+</body>
+</html>

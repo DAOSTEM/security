@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Face Recognition Lab</title>
+<!--
+  FACE RECOGNITION LAB
+  ====================
+  What this page does:
+    1. ENROLL  - take a photo of a face and turn it into 128 numbers (a "face descriptor").
+    2. VERIFY  - take a new photo, turn it into 128 numbers, and measure how far it is
+                 from the enrolled numbers. Small distance = same person.
+    3. MEASURE - record many tests, then count FAR and FRR at different thresholds.
+
+  The same pipeline will be used later for vein recognition:
+    capture image -> extract features -> compute distance -> compare with threshold
+
+  Privacy: all face math runs inside this browser. No photo is uploaded anywhere.
+  The only download is the AI model files (about 6-7 MB) on first load.
+-->
+<style>
+/* ---------- Colors (light theme first, dark theme below) ---------- */
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --fg: #1d2330; --muted: #5d6576;
+  --line: #d9dde5; --accent: #2457c5; --ok: #1f8a4c; --bad: #c43d3d;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #14171d; --panel: #1c2028; --fg: #e6e9ef; --muted: #9aa3b4;
+    --line: #313744; --accent: #7aa2ff; --ok: #4cc283; --bad: #ff7a7a; color-scheme: dark; }
+}
+
+/* ---------- Page layout: camera on the left, results on the right ---------- */
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.55 var(--sans); }
+.wrap { max-width: 1100px; margin: 0 auto; padding: 20px max(16px, env(safe-area-inset-left)); }
+h1 { font-size: 22px; margin: 0 0 4px; }
+.sub { color: var(--muted); margin: 0 0 18px; }
+.grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+@media (max-width: 820px) { .grid { grid-template-columns: minmax(0, 1fr); } } /* one column on small screens */
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: grid; gap: 12px; align-content: start; min-width: 0; }
+h2 { font-size: 16px; margin: 0; }
+.step { font: 600 11px var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+
+/* ---------- Camera box ---------- */
+.cam { position: relative; background: #000; border-radius: 8px; overflow: hidden; aspect-ratio: 4 / 3; max-width: 100%; }
+.cam video, .cam img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cam .hint { position: absolute; inset: 0; display: grid; place-items: center; color: #cfd5e1; padding: 16px; text-align: center; }
+
+/* ---------- Buttons and inputs ---------- */
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+button, select, input[type=text] { font: inherit; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); color: var(--fg); padding: 8px 12px; }
+button { cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.ok { border-color: var(--ok); color: var(--ok); }
+button.bad { border-color: var(--bad); color: var(--bad); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input[type=text] { flex: 1 1 140px; min-width: 0; }
+
+/* ---------- Results and statistics ---------- */
+.status { font-size: 14px; color: var(--muted); min-height: 1.5em; }
+.result { border-radius: 8px; padding: 12px; border: 1px solid var(--line); }
+.result.pass { border-color: var(--ok); }
+.result.fail { border-color: var(--bad); }
+.big { font: 600 22px var(--mono); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { border: 1px solid var(--line); border-radius: 99px; padding: 2px 10px; font-size: 13px; }
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.stat { border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+.stat b { display: block; font: 600 20px var(--mono); font-variant-numeric: tabular-nums; }
+.stat span { font-size: 12px; color: var(--muted); }
+canvas#plot { width: 100%; height: 150px; display: block; }
+.tbl { overflow-x: auto; max-height: 220px; overflow-y: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.muted { color: var(--muted); font-size: 13px; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: var(--muted); }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Face Recognition Lab</h1>
+  <p class="sub">Capture a face &rarr; extract 128 numbers &rarr; compute distance &rarr; compare with a threshold. Everything runs on this computer. Photos are never uploaded.</p>
+
+  <div class="grid">
+    <!-- LEFT PANEL: camera, enroll, verify -->
+    <section class="panel">
+      <div class="cam" id="camBox">
+        <video id="video" autoplay playsinline muted hidden></video>
+        <img id="still" alt="Uploaded photo" hidden>
+        <div class="hint" id="camHint">Click "Open camera" or upload a photo</div>
+      </div>
+      <div class="row">
+        <button id="btnCam">Open camera</button>
+        <label class="muted" for="file">or upload a photo:</label>
+        <input type="file" id="file" accept="image/*">
+      </div>
+      <div class="status" id="status">Loading models (about 10-20 seconds the first time)...</div>
+
+      <div class="step">Step 1 &middot; Enroll</div>
+      <div class="row">
+        <input type="text" id="name" placeholder="Name, e.g. Amy">
+        <button class="primary" id="btnEnroll" disabled>Enroll this face</button>
+      </div>
+      <p class="muted">Enroll 2-3 photos per person (different angles) for more stable matching.</p>
+      <div class="chips" id="people"></div>
+
+      <div class="step">Step 2 &middot; Verify</div>
+      <div class="row">
+        <label for="claim">Claims to be:</label>
+        <select id="claim"></select>
+        <button class="primary" id="btnVerify" disabled>Compare</button>
+      </div>
+      <div id="resultBox" hidden></div>
+    </section>
+
+    <!-- RIGHT PANEL: measuring accuracy (FAR / FRR) -->
+    <section class="panel">
+      <div class="step">Step 3 &middot; Measure accuracy</div>
+      <h2>Move the threshold and watch FAR and FRR change</h2>
+      <div class="row">
+        <label for="thr">Threshold (pass if distance is below it):</label>
+        <input type="range" id="thr" min="0.3" max="0.8" step="0.05" value="0.6">
+        <span class="big" id="thrVal">0.60</span>
+      </div>
+      <div class="stats">
+        <div class="stat"><b id="sFRR">-</b><span>FRR: real person rejected</span></div>
+        <div class="stat"><b id="sFAR">-</b><span>FAR: impostor accepted</span></div>
+        <div class="stat"><b id="sN">0 / 0</b><span>Genuine / impostor tests</span></div>
+      </div>
+      <canvas id="plot" aria-label="Distance of every test"></canvas>
+      <div class="legend">
+        <span><i class="dot" style="background:var(--ok)"></i>Genuine (real person)</span>
+        <span><i class="dot" style="background:var(--bad)"></i>Impostor or photo</span>
+        <span>Line = threshold</span>
+      </div>
+      <div class="tbl">
+        <table>
+          <thead><tr><th>#</th><th>Claimed</th><th>Actual</th><th>Distance</th><th>Result</th></tr></thead>
+          <tbody id="log"></tbody>
+        </table>
+      </div>
+      <div class="row">
+        <button id="btnCsv">Download CSV</button>
+        <button id="btnUndo">Delete last test</button>
+        <button id="btnReset">Clear all</button>
+      </div>
+      <p class="muted">Spoof test: hold up a photo of someone on a phone, compare it, and mark it "Impostor or photo". Does it pass?</p>
+    </section>
+  </div>
+</div>
+
+<!-- face-api.js: a free face recognition library that runs in the browser -->
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js"></script>
+<script>
+// Where the AI model files are downloaded from (the page fetches them automatically)
+const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model/';
+
+// Shortcut: $('name') is the same as document.getElementById('name')
+const $ = id => document.getElementById(id);
+
+// All the data the app keeps:
+//   people  - enrolled people, each with a name and a list of face descriptors
+//   trials  - every test we recorded: { claimed, distance, genuine }
+//   source  - where the picture comes from (the live video or an uploaded photo)
+//   ready   - true after the models finish loading
+//   pending - the latest comparison, waiting for us to mark it genuine or impostor
+const state = { people: [], trials: [], source: null, ready: false, pending: null };
+
+
+// =====================================================================
+// SAVE AND LOAD
+// localStorage keeps data in this browser, so a page refresh doesn't lose it.
+// Float32Array can't be saved directly, so we convert it to a normal array.
+// =====================================================================
+function save() {
+  try {
+    localStorage.setItem('faceLab', JSON.stringify({
+      people: state.people.map(p => ({ name: p.name, d: p.d.map(a => Array.from(a)) })),
+      trials: state.trials
+    }));
+  } catch (e) {}   // if storage is blocked, the app still works; it just won't remember
+}
+
+function load() {
+  try {
+    const s = JSON.parse(localStorage.getItem('faceLab') || 'null');
+    if (!s) return;
+    state.people = s.people.map(p => ({ name: p.name, d: p.d.map(a => new Float32Array(a)) }));
+    state.trials = s.trials || [];
+  } catch (e) {}
+}
+
+
+// =====================================================================
+// LOAD THE THREE AI MODELS
+//   1. tinyFaceDetector      - finds WHERE the face is in the picture (a box)
+//   2. faceLandmark68TinyNet - finds 68 points on the face (eyes, nose, mouth...)
+//                              so the face can be lined up straight
+//   3. faceRecognitionNet    - turns the lined-up face into 128 numbers
+// =====================================================================
+async function initModels() {
+  try {
+    await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+    await faceapi.nets.faceLandmark68TinyNet.loadFromUri(MODEL_URL);
+    await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
+    state.ready = true;
+    setStatus('Models loaded. Ready.');
+    updateButtons();
+  } catch (e) {
+    setStatus('Could not load models. Check the internet connection and use Chrome. ' + e.message);
+  }
+}
+
+
+// =====================================================================
+// PICTURE SOURCE: live camera or an uploaded photo
+// =====================================================================
+$('btnCam').onclick = async () => {
+  try {
+    // Ask the browser for the front camera
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+    const v = $('video');
+    v.srcObject = stream;
+    v.hidden = false; $('still').hidden = true; $('camHint').hidden = true;
+    state.source = v;
+    updateButtons();
+  } catch (e) {
+    setStatus('Could not open the camera: ' + e.message + '. Allow camera access, or upload a photo instead.');
+  }
+};
+
+$('file').onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const img = $('still');
+  img.onload = () => {
+    img.hidden = false; $('video').hidden = true; $('camHint').hidden = true;
+    state.source = img;
+    updateButtons();
+  };
+  img.src = URL.createObjectURL(f);   // show the chosen file in the <img>
+};
+
+
+// =====================================================================
+// THE CORE: picture -> 128 numbers
+// Returns a Float32Array of 128 numbers, or null if no face is found.
+// =====================================================================
+async function getDescriptor() {
+  let input = state.source;
+
+  // If we are using the live video, copy ONE frame onto a canvas first,
+  // so the face doesn't move while the models are working.
+  if (input === $('video')) {
+    const c = document.createElement('canvas');
+    c.width = input.videoWidth;
+    c.height = input.videoHeight;
+    c.getContext('2d').drawImage(input, 0, 0);
+    input = c;
+  }
+
+  // Run the three models in a chain: find face -> find 68 points -> make 128 numbers
+  const r = await faceapi
+    .detectSingleFace(input, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.5 }))
+    .withFaceLandmarks(true)      // true = use the "tiny" landmark model
+    .withFaceDescriptor();
+
+  return r ? r.descriptor : null;
+}
+
+
+// =====================================================================
+// STEP 1: ENROLL
+// Save the 128 numbers under a name. One person can have several photos.
+// =====================================================================
+$('btnEnroll').onclick = async () => {
+  const name = $('name').value.trim();
+  if (!name) { setStatus('Type a name first.'); return; }
+
+  setStatus('Looking for a face...');
+  const d = await getDescriptor();
+  if (!d) { setStatus('No face found. Face the camera, add more light, and try again.'); return; }
+
+  // Find this person, or create them if they are new
+  let p = state.people.find(x => x.name === name);
+  if (!p) { p = { name, d: [] }; state.people.push(p); }
+  p.d.push(d);
+
+  save();
+  renderPeople();
+  setStatus(`Enrolled ${name} (photo ${p.d.length}).`);
+};
+
+
+// =====================================================================
+// STEP 2: VERIFY
+// Compare a new face with the person it CLAIMS to be.
+// =====================================================================
+$('btnVerify').onclick = async () => {
+  const p = state.people.find(x => x.name === $('claim').value);
+  if (!p) return;
+
+  setStatus('Comparing...');
+  const d = await getDescriptor();
+  if (!d) { setStatus('No face found. Face the camera and try again.'); return; }
+
+  // Euclidean distance = how far apart two lists of 128 numbers are.
+  //   distance = sqrt( (a1-b1)^2 + (a2-b2)^2 + ... + (a128-b128)^2 )
+  // If the person has several enrolled photos, we use the CLOSEST one.
+  const dist = Math.min(...p.d.map(e => faceapi.euclideanDistance(d, e)));
+
+  state.pending = { claimed: p.name, distance: +dist.toFixed(3) };
+  setStatus('');
+  renderResult();
+};
+
+// Show PASS or REJECT, then ask who was really in front of the camera.
+// We need the truth to count FAR and FRR correctly.
+function renderResult() {
+  const box = $('resultBox');
+  const t = thr();
+  if (!state.pending) { box.hidden = true; return; }
+
+  const pass = state.pending.distance < t;   // THE DECISION: below threshold = same person
+  box.hidden = false;
+  box.className = 'result ' + (pass ? 'pass' : 'fail');
+  box.innerHTML = `
+    <div class="big">${state.pending.distance.toFixed(3)}</div>
+    <div>${pass ? '&#10004; PASS' : '&#10008; REJECT'} (threshold ${t.toFixed(2)}, claimed to be ${esc(state.pending.claimed)})</div>
+    <p class="muted">Who was really in front of the camera? Pick one to add this test to the statistics.</p>
+    <div class="row">
+      <button class="ok" id="mGen">Real person</button>
+      <button class="bad" id="mImp">Impostor or photo</button>
+      <button id="mSkip">Don't record</button>
+    </div>`;
+  $('mGen').onclick = () => record(true);
+  $('mImp').onclick = () => record(false);
+  $('mSkip').onclick = () => { state.pending = null; renderResult(); };
+}
+
+function record(genuine) {
+  state.trials.push({ ...state.pending, genuine });
+  state.pending = null;
+  save();
+  renderResult();
+  renderStats();
+}
+
+
+// =====================================================================
+// STEP 3: MEASURE ACCURACY
+//   FRR (False Rejection Rate) = real person tests that were REJECTED / all real person tests
+//   FAR (False Acceptance Rate) = impostor tests that PASSED / all impostor tests
+// Lower threshold -> stricter -> FAR goes down, FRR goes up (and the opposite).
+// =====================================================================
+const thr = () => parseFloat($('thr').value);
+
+$('thr').oninput = () => {
+  $('thrVal').textContent = thr().toFixed(2);
+  renderStats();
+  renderResult();
+};
+
+function renderStats() {
+  const t = thr();
+  const T = state.trials;
+  const gen = T.filter(x => x.genuine);    // tests where it really was the person
+  const imp = T.filter(x => !x.genuine);   // tests with someone else or a photo
+
+  const frr = gen.length ? gen.filter(x => x.distance >= t).length / gen.length : null;
+  const far = imp.length ? imp.filter(x => x.distance < t).length / imp.length : null;
+
+  $('sFRR').textContent = frr === null ? '-' : (frr * 100).toFixed(0) + '%';
+  $('sFAR').textContent = far === null ? '-' : (far * 100).toFixed(0) + '%';
+  $('sN').textContent = `${gen.length} / ${imp.length}`;
+
+  // Table of all tests, newest first
+  $('log').innerHTML = T.map((x, i) => `<tr><td>${i + 1}</td><td>${esc(x.claimed)}</td>
+    <td>${x.genuine ? 'Genuine' : 'Impostor'}</td><td>${x.distance.toFixed(3)}</td>
+    <td>${x.distance < t ? 'Pass' : 'Reject'}</td></tr>`).reverse().join('');
+
+  drawPlot();
+}
+
+// Draw every test as a dot on a number line of distances.
+// Green dots (genuine) should sit LEFT of the line, red dots (impostor) RIGHT of it.
+function drawPlot() {
+  const c = $('plot');
+  const dpr = window.devicePixelRatio || 1;          // sharp drawing on high-res screens
+  const w = c.clientWidth, h = c.clientHeight;
+  c.width = w * dpr; c.height = h * dpr;
+  const g = c.getContext('2d');
+  g.scale(dpr, dpr);
+
+  // Read the theme colors from the CSS variables
+  const css = getComputedStyle(document.documentElement);
+  const col = n => css.getPropertyValue(n).trim();
+
+  // Map a distance (0.2 to 1.0) to an x position on the canvas
+  const min = 0.2, max = 1.0, pad = 24;
+  const X = v => pad + (Math.min(Math.max(v, min), max) - min) / (max - min) * (w - 2 * pad);
+
+  g.clearRect(0, 0, w, h);
+
+  // Axis and tick labels
+  g.strokeStyle = col('--line');
+  g.fillStyle = col('--muted');
+  g.font = '11px system-ui';
+  g.beginPath(); g.moveTo(pad, h - 22); g.lineTo(w - pad, h - 22); g.stroke();
+  for (let v = 0.2; v <= 1.0001; v += 0.1) g.fillText(v.toFixed(1), X(v) - 8, h - 6);
+
+  // Dots: genuine on the top row, impostor on the bottom row.
+  // A small up/down shift (jitter) keeps dots from hiding each other.
+  state.trials.forEach((x, i) => {
+    const y = (x.genuine ? 35 : 80) + ((i * 7) % 21) - 10;
+    g.fillStyle = x.genuine ? col('--ok') : col('--bad');
+    g.beginPath(); g.arc(X(x.distance), y, 4, 0, Math.PI * 2); g.fill();
+  });
+
+  // The threshold line
+  g.strokeStyle = col('--accent');
+  g.lineWidth = 2;
+  g.beginPath(); g.moveTo(X(thr()), 10); g.lineTo(X(thr()), h - 22); g.stroke();
+
+  g.fillStyle = col('--muted');
+  g.fillText('distance (smaller = more alike)', w - pad - 170, 14);
+}
+
+
+// =====================================================================
+// DATA TOOLS: export, undo, clear
+// =====================================================================
+// Download all tests as a CSV file (opens in Google Sheets or Excel)
+$('btnCsv').onclick = () => {
+  const rows = [['trial', 'claimed', 'actual', 'distance']]
+    .concat(state.trials.map((x, i) => [i + 1, x.claimed, x.genuine ? 'genuine' : 'impostor', x.distance]));
+  const blob = new Blob([rows.map(r => r.join(',')).join('\n')], { type: 'text/csv' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'face-trials.csv';
+  a.click();
+};
+
+$('btnUndo').onclick = () => { state.trials.pop(); save(); renderStats(); };
+
+// "Clear all" needs two clicks, so nobody erases the data by accident
+$('btnReset').onclick = () => {
+  if ($('btnReset').dataset.armed) {
+    state.people = []; state.trials = []; state.pending = null;
+    save(); renderPeople(); renderStats(); renderResult();
+    delete $('btnReset').dataset.armed;
+    $('btnReset').textContent = 'Clear all';
+  } else {
+    $('btnReset').dataset.armed = '1';
+    $('btnReset').textContent = 'Click again to confirm';
+  }
+};
+
+
+// =====================================================================
+// SMALL HELPERS
+// =====================================================================
+// Show enrolled people as chips, and fill the "Claims to be" dropdown
+function renderPeople() {
+  $('people').innerHTML = state.people.length
+    ? state.people.map(p => `<span class="chip">${esc(p.name)} &middot; ${p.d.length} photo${p.d.length > 1 ? 's' : ''}</span>`).join('')
+    : '<span class="muted">Nobody enrolled yet.</span>';
+
+  const cur = $('claim').value;
+  $('claim').innerHTML = state.people.map(p => `<option>${esc(p.name)}</option>`).join('');
+  if (state.people.some(p => p.name === cur)) $('claim').value = cur;
+  updateButtons();
+}
+
+// Buttons only work after the models are loaded AND we have a picture source
+function updateButtons() {
+  const ok = state.ready && state.source;
+  $('btnEnroll').disabled = !ok;
+  $('btnVerify').disabled = !ok || !state.people.length;
+}
+
+function setStatus(s) { $('status').textContent = s; }
+
+// Escape special characters so a name like "<b>" can't break the page
+function esc(s) {
+  return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+window.onresize = drawPlot;
+
+
+// =====================================================================
+// START THE APP
+// =====================================================================
+load();
+renderPeople();
+renderStats();
+initModels();
+</script>
+</body>
+</html>
