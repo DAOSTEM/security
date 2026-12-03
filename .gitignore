@@ -1,0 +1,15 @@
+# Secrets: Twilio keys and other passwords. NEVER put these on GitHub.
+.env
+
+# Personal data: enrolled faces and phone numbers
+faces.json
+
+# Big files that download or get made automatically
+models/
+venv/
+__pycache__/
+
+# Pictures the programs save
+qr_connect.png
+vein_*.png
+my_qr*.png
