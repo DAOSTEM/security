@@ -72,7 +72,9 @@ HOME_RADIUS_M = 500             # within 500 m of home = low risk (face only, no
 #   twilio  : real SMS text message (needs a Twilio account)
 #   ntfy    : free push notification to the ntfy phone app
 SEND_MODE = os.environ.get("SEND_MODE", "console")
-SHOW_WINDOW = os.environ.get("SHOW_WINDOW", "1") == "1"
+# Show OpenCV windows only if the setting is 1 AND there is a screen (no screen over SSH)
+HAS_SCREEN = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+SHOW_WINDOW = os.environ.get("SHOW_WINDOW", "1") == "1" and HAS_SCREEN
 
 
 # =====================================================================
